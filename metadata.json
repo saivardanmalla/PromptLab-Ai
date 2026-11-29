@@ -1,0 +1,6 @@
+{
+  "name": "PromptLab AI",
+  "description": "Intelligent Prompt Evaluation, Experimentation & Safe AI Deployment platform with immutable versioning, statistical significance testing, LLM-as-a-judge, AI safety labs, offline mock model simulation, and regression-gated releases.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
