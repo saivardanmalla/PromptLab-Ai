@@ -5,7 +5,7 @@ import { apiRouter } from './server/routes/api.ts';
 
 async function startServer(): Promise<void> {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   // Strict JSON body limit to prevent oversized payload DoS
   app.use(express.json({ limit: '4mb' }));
@@ -51,7 +51,7 @@ async function startServer(): Promise<void> {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`PromptLab AI server listening on http://0.0.0.0:${PORT}`);
+    console.log(`PromptLab AI server listening on http://localhost:${PORT} (0.0.0.0:${PORT})`);
   });
 }
 
