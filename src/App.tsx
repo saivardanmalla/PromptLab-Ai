@@ -207,7 +207,11 @@ export default function App() {
           ) : workspaceState ? (
             <>
               {activePage === 'overview' && (
-                <OverviewDashboard state={workspaceState} onNavigate={setActivePage} />
+                <OverviewDashboard
+                  state={workspaceState}
+                  onNavigate={setActivePage}
+                  onRefresh={refreshAll}
+                />
               )}
               {activePage === 'prompt-library' && (
                 <PromptLibraryPage

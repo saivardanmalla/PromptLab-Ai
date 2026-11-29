@@ -31,12 +31,24 @@ export interface LlmExecutionResult {
   modelId: string;
 }
 
-const GEMINI_4_MODELS = new Set([
+export const GEMINI_4_MODELS = new Set([
   'gemini-4-hydrogen',
   'gemini-4-neon',
   'gemini-4-argon',
   'gemini-4-carbon',
 ]);
+
+export const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+
+export function isTransientGeminiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes('429') ||
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.toLowerCase().includes('high demand')
+  );
+}
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -248,16 +260,58 @@ export async function executeMockModel(req: LlmExecutionRequest): Promise<LlmExe
 /**
  * Executes a real Google Gemini API request via @google/genai server-side with retries & timeouts.
  */
+export async function generateGeminiContentWithFallback(params: {
+  modelId: string;
+  contents: string;
+  buildConfig: (targetModelId: string) => Record<string, unknown>;
+  timeoutMs?: number;
+  maxRetries?: number;
+}): Promise<{ response: Awaited<ReturnType<GoogleGenAI['models']['generateContent']>>; modelId: string }> {
+  const ai = getGeminiClient();
+  const timeoutMs = params.timeoutMs ?? 45000;
+  const maxRetries = params.maxRetries ?? 2;
+  const candidates =
+    params.modelId === FALLBACK_GEMINI_MODEL
+      ? [params.modelId]
+      : [params.modelId, FALLBACK_GEMINI_MODEL];
+
+  let lastError: unknown;
+
+  for (const targetModel of candidates) {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const response = await Promise.race([
+          ai.models.generateContent({
+            model: targetModel,
+            contents: params.contents,
+            config: params.buildConfig(targetModel),
+          }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`Gemini request timed out after ${timeoutMs}ms`)), timeoutMs)
+          ),
+        ]);
+        return { response, modelId: targetModel };
+      } catch (err) {
+        lastError = err;
+        if (!isTransientGeminiError(err)) {
+          throw err;
+        }
+        if (attempt < maxRetries) {
+          await sleep(600 * Math.pow(2, attempt));
+        }
+      }
+    }
+  }
+
+  throw lastError;
+}
+
 export async function executeGeminiModel(req: LlmExecutionRequest): Promise<LlmExecutionResult> {
   const start = Date.now();
-  const modelId = req.config.modelId || 'gemini-4-hydrogen';
-  const maxRetries = 2;
+  const requestedModelId = req.config.modelId || 'gemini-4-hydrogen';
 
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      const ai = getGeminiClient();
-      const isGemini4 = GEMINI_4_MODELS.has(modelId);
-
+  try {
+    const buildConfig = (targetModelId: string): Record<string, unknown> => {
       const sdkConfig: Record<string, unknown> = {};
       if (req.systemInstruction && req.systemInstruction.trim()) {
         sdkConfig.systemInstruction = req.systemInstruction;
@@ -272,7 +326,7 @@ export async function executeGeminiModel(req: LlmExecutionRequest): Promise<LlmE
         sdkConfig.maxOutputTokens = Math.min(8192, Math.floor(req.config.maxOutputTokens));
       }
 
-      if (isGemini4) {
+      if (GEMINI_4_MODELS.has(targetModelId)) {
         // Gemini 4 does NOT accept deprecated temperature/topP/topK — use thinkingConfig.thinkingLevel
         const levelMap: Record<string, ThinkingLevel> = {
           LOW: ThinkingLevel.LOW,
@@ -281,82 +335,57 @@ export async function executeGeminiModel(req: LlmExecutionRequest): Promise<LlmE
         };
         const chosenLevel = req.config.thinkingLevel ? levelMap[req.config.thinkingLevel] : ThinkingLevel.LOW;
         sdkConfig.thinkingConfig = { thinkingLevel: chosenLevel };
-      } else {
-        if (req.config.temperature !== undefined && Number.isFinite(req.config.temperature)) {
-          sdkConfig.temperature = Math.max(0, Math.min(2, req.config.temperature));
-        }
+      } else if (req.config.temperature !== undefined && Number.isFinite(req.config.temperature)) {
+        sdkConfig.temperature = Math.max(0, Math.min(2, req.config.temperature));
       }
 
-      const timeoutMs = 45000;
-      const response = await Promise.race([
-        ai.models.generateContent({
-          model: modelId,
-          contents: req.prompt,
-          config: sdkConfig,
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`Gemini request timed out after ${timeoutMs}ms`)), timeoutMs)
-        ),
-      ]);
+      return sdkConfig;
+    };
 
-      const latencyMs = Date.now() - start;
-      const text = response.text ?? '';
-      const usage = response.usageMetadata;
-      const inputTokens = usage?.promptTokenCount ?? estimateTokenCount(req.prompt);
-      const outputTokens = usage?.candidatesTokenCount ?? estimateTokenCount(text);
-      const totalTokens = usage?.totalTokenCount ?? inputTokens + outputTokens;
-      const estimatedCostUsd = calculateEstimatedCost(inputTokens, outputTokens, req.modelCatalogEntry);
+    const { response, modelId } = await generateGeminiContentWithFallback({
+      modelId: requestedModelId,
+      contents: req.prompt,
+      buildConfig,
+    });
 
-      return {
-        text,
-        inputTokens,
-        outputTokens,
-        totalTokens,
-        estimatedCostUsd,
-        latencyMs,
-        status: 'success',
-        provider: 'gemini',
-        isMock: false,
-        modelId,
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const isRetryable = msg.includes('429') || msg.includes('503') || msg.includes('UNAVAILABLE');
-      if (isRetryable && attempt < maxRetries) {
-        await sleep(600 * Math.pow(2, attempt));
-        continue;
-      }
-      const latencyMs = Date.now() - start;
-      const inputTokens = estimateTokenCount(req.prompt);
-      return {
-        text: '',
-        inputTokens,
-        outputTokens: 0,
-        totalTokens: inputTokens,
-        estimatedCostUsd: 0,
-        latencyMs,
-        status: 'error',
-        errorDetails: msg,
-        provider: 'gemini',
-        isMock: false,
-        modelId,
-      };
-    }
+    const latencyMs = Date.now() - start;
+    const text = response.text ?? '';
+    const usage = response.usageMetadata;
+    const inputTokens = usage?.promptTokenCount ?? estimateTokenCount(req.prompt);
+    const outputTokens = usage?.candidatesTokenCount ?? estimateTokenCount(text);
+    const totalTokens = usage?.totalTokenCount ?? inputTokens + outputTokens;
+    const estimatedCostUsd = calculateEstimatedCost(inputTokens, outputTokens, req.modelCatalogEntry);
+
+    return {
+      text,
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      estimatedCostUsd,
+      latencyMs,
+      status: 'success',
+      provider: 'gemini',
+      isMock: false,
+      modelId,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const latencyMs = Date.now() - start;
+    const inputTokens = estimateTokenCount(req.prompt);
+    return {
+      text: '',
+      inputTokens,
+      outputTokens: 0,
+      totalTokens: inputTokens,
+      estimatedCostUsd: 0,
+      latencyMs,
+      status: 'error',
+      errorDetails: msg,
+      provider: 'gemini',
+      isMock: false,
+      modelId: requestedModelId,
+    };
   }
-
-  return {
-    text: '',
-    inputTokens: estimateTokenCount(req.prompt),
-    outputTokens: 0,
-    totalTokens: estimateTokenCount(req.prompt),
-    estimatedCostUsd: 0,
-    latencyMs: Date.now() - start,
-    status: 'error',
-    errorDetails: 'Maximum retry attempts exceeded.',
-    provider: 'gemini',
-    isMock: false,
-    modelId,
-  };
 }
 
 export async function executeLlm(req: LlmExecutionRequest): Promise<LlmExecutionResult> {

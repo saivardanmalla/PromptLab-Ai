@@ -441,7 +441,7 @@ export function ExperimentStudioPage({
                 <label className="block text-xs text-slate-500 mb-1">Cost Cap ($)</label>
                 <Input
                   type="number"
-                  step="0.1"
+                  step="0.01"
                   min={0.01}
                   value={maxEstimatedCostUsd}
                   onChange={(e) => setMaxEstimatedCostUsd(Number(e.target.value))}

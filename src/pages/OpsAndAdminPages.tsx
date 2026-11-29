@@ -281,7 +281,7 @@ export function DeploymentCenterPage({
             <div>
               <label className="block text-xs text-slate-500 mb-1">Experiment Evidence</label>
               <Select value={holdoutExpId} onChange={(e) => setHoldoutExpId(e.target.value)}>
-                <option value="">None (Will require evidence)</option>
+                <option value="">Auto-match latest hold-out</option>
                 {state.experiments.map((e) => (
                   <option key={e.id} value={e.id}>
                     {e.name} [{e.datasetSplit}]

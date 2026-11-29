@@ -1,7 +1,8 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { ThinkingLevel, Type } from '@google/genai';
 import type { EvaluationRubric, JudgeResult } from '../../src/shared/types.ts';
 import { createSeededRng } from './statistics.ts';
 import { computeKeywordCoverage } from './evaluation.ts';
+import { GEMINI_4_MODELS, generateGeminiContentWithFallback } from './llm.ts';
 
 interface SingleOrderJudgment {
   firstScore: number; // 0..10
@@ -20,14 +21,9 @@ async function judgePairOrderGemini(params: {
   secondAnswer: string;
   rubric?: EvaluationRubric | null;
 }): Promise<SingleOrderJudgment> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
+  if (!process.env.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY is required for live Gemini LLM-as-a-Judge evaluation.');
   }
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
 
   const rubricBlock = params.rubric
     ? params.rubric.criteria
@@ -63,12 +59,12 @@ ${params.secondAnswer}
 
 Score both responses on a 0 to 10 scale and choose winner ("first" for Alpha, "second" for Beta, or "tie").`;
 
-  const response = await ai.models.generateContent({
-    model: params.judgeModel,
+  const { response } = await generateGeminiContentWithFallback({
+    modelId: params.judgeModel,
     contents: judgeContents,
-    config: {
+    buildConfig: (targetModelId) => ({
       responseMimeType: 'application/json',
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      ...(GEMINI_4_MODELS.has(targetModelId) ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
       responseSchema: {
         type: Type.OBJECT,
         properties: {
@@ -83,7 +79,7 @@ Score both responses on a 0 to 10 scale and choose winner ("first" for Alpha, "s
         },
         required: ['firstScore', 'secondScore', 'winner', 'explanation'],
       },
-    },
+    }),
   });
 
   const parsed = JSON.parse((response.text ?? '{}').trim()) as Partial<SingleOrderJudgment>;

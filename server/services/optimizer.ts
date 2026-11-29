@@ -1,11 +1,11 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { ThinkingLevel, Type } from '@google/genai';
 import type {
   DatasetItem,
   DatasetSplit,
   PromptOptimizationSuggestion,
   PromptTemplateSections,
 } from '../../src/shared/types.ts';
-import { estimateTokenCount } from './llm.ts';
+import { estimateTokenCount, GEMINI_4_MODELS, generateGeminiContentWithFallback } from './llm.ts';
 
 export function compilePromptSections(sections: PromptTemplateSections): string {
   const parts: string[] = [];
@@ -48,11 +48,6 @@ export async function generatePromptOptimization(params: {
   const originalTokens = estimateTokenCount(originalCompiled);
 
   if (!params.useMockFallback && process.env.GEMINI_API_KEY) {
-    const ai = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-
     const failedBlock =
       params.failedCases.length > 0
         ? params.failedCases
@@ -83,12 +78,12 @@ ${failedBlock}
 
 Return a JSON object containing suggestedSections (role, context, task, constraints, outputFormat) and an array of specific changes with issueDetected, proposedChange, and rationale.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const { response } = await generateGeminiContentWithFallback({
+      modelId: 'gemini-4-hydrogen',
       contents: promptText,
-      config: {
+      buildConfig: (targetModelId) => ({
         responseMimeType: 'application/json',
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        ...(GEMINI_4_MODELS.has(targetModelId) ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
         responseSchema: {
           type: Type.OBJECT,
           properties: {
@@ -122,7 +117,7 @@ Return a JSON object containing suggestedSections (role, context, task, constrai
           },
           required: ['suggestedSections', 'changes'],
         },
-      },
+      }),
     });
 
     const parsed = JSON.parse((response.text ?? '{}').trim()) as {

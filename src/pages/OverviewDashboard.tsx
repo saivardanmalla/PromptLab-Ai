@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   LineChart,
@@ -10,12 +10,15 @@ import {
   CartesianGrid,
   Tooltip,
 } from 'recharts';
+import { RotateCcw } from 'lucide-react';
+import { toast } from 'sonner';
 import type { NavPageId } from '../shared/types';
-import type { WorkspaceStatePayload } from '../lib/api';
+import { apiRequest, type WorkspaceStatePayload } from '../lib/api';
 import {
   Button,
   EmptyState,
   MetricTile,
+  Modal,
   PageHeader,
   Panel,
   StatusLabel,
@@ -27,10 +30,30 @@ import {
 export function OverviewDashboard({
   state,
   onNavigate,
+  onRefresh,
 }: {
   state: WorkspaceStatePayload;
   onNavigate: (page: NavPageId) => void;
+  onRefresh?: () => Promise<void> | void;
 }) {
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
+
+  const handleResetData = async () => {
+    setResetting(true);
+    try {
+      await apiRequest(`/workspaces/${state.workspace.id}/reset`, {
+        method: 'POST',
+      });
+      toast.success('Workspace data has been reset.');
+      setResetOpen(false);
+      await onRefresh?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to reset workspace data.');
+    } finally {
+      setResetting(false);
+    }
+  };
   const metrics = useMemo(() => {
     const activeExps = state.experiments.filter((e) => e.status === 'running' || e.status === 'queued').length;
     const completedExps = state.experiments.filter((e) => e.status === 'completed').length;
@@ -131,9 +154,39 @@ export function OverviewDashboard({
             <Button variant="primary" size="sm" onClick={() => onNavigate('experiment-studio')}>
               Run Experiment
             </Button>
+            <Button variant="danger" size="sm" onClick={() => setResetOpen(true)}>
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Data</span>
+            </Button>
           </>
         }
       />
+
+      <Modal open={resetOpen} title="Reset Workspace Data" onClose={() => !resetting && setResetOpen(false)}>
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            This will permanently clear all prompts, versions, datasets, experiments, evaluation
+            scores, safety reports, and deployments in{' '}
+            <span className="font-semibold text-slate-900 dark:text-slate-100">
+              {state.workspace.name}
+            </span>
+            . Your workspace account and policy settings will be preserved.
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={resetting}
+              onClick={() => setResetOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button variant="danger" size="sm" disabled={resetting} onClick={handleResetData}>
+              {resetting ? 'Resetting...' : 'Confirm Reset'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       {/* 12 Real Persisted KPI Tiles */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">

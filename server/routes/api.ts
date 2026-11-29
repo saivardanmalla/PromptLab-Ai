@@ -1695,7 +1695,18 @@ apiRouter.post(
     );
     const experiment = parsed.data.holdoutExperimentId
       ? db.experiments.find((e) => e.id === parsed.data.holdoutExperimentId && e.workspaceId === wsId) ?? null
-      : null;
+      : db.experiments.find(
+          (e) =>
+            e.workspaceId === wsId &&
+            (!policy.requireHoldoutEvaluation || e.datasetSplit === 'holdout') &&
+            e.status === 'completed' &&
+            db.experiment_runs.some(
+              (r) =>
+                r.experimentId === e.id &&
+                r.promptVersionId === parsed.data.candidatePromptVersionId &&
+                r.modelId === parsed.data.modelId
+            )
+        ) ?? null;
 
     const candidateRun = experiment
       ? db.experiment_runs.find(
@@ -2158,5 +2169,55 @@ apiRouter.get(
       overallAvgLatencyMs: mean(latencies),
       overallP95LatencyMs: percentile(latencies, 95),
     });
+  }
+);
+
+apiRouter.post(
+  '/workspaces/:workspaceId/reset',
+  requireAuth,
+  requireWorkspaceRole(OWNER_ROLES),
+  (req: AuthenticatedRequest, res) => {
+    const db = getDb();
+    const wsId = req.params.workspaceId;
+
+    const datasetIds = new Set(db.datasets.filter((d) => d.workspaceId === wsId).map((d) => d.id));
+    const datasetVersionIds = new Set(
+      db.dataset_versions.filter((dv) => datasetIds.has(dv.datasetId)).map((dv) => dv.id)
+    );
+
+    db.prompts = db.prompts.filter((p) => p.workspaceId !== wsId);
+    db.prompt_versions = db.prompt_versions.filter((pv) => pv.workspaceId !== wsId);
+    db.datasets = db.datasets.filter((d) => d.workspaceId !== wsId);
+    db.dataset_versions = db.dataset_versions.filter((dv) => !datasetIds.has(dv.datasetId));
+    db.dataset_items = db.dataset_items.filter((di) => !datasetVersionIds.has(di.datasetVersionId));
+    db.experiments = db.experiments.filter((e) => e.workspaceId !== wsId);
+    db.experiment_runs = db.experiment_runs.filter((r) => r.workspaceId !== wsId);
+    db.model_responses = db.model_responses.filter((r) => r.workspaceId !== wsId);
+    db.evaluation_rubrics = db.evaluation_rubrics.filter((r) => r.workspaceId !== wsId);
+    db.evaluation_scores = db.evaluation_scores.filter((s) => s.workspaceId !== wsId);
+    db.judge_results = db.judge_results.filter((j) => j.workspaceId !== wsId);
+    db.human_reviews = db.human_reviews.filter((h) => h.workspaceId !== wsId);
+    db.statistical_results = db.statistical_results.filter((s) => s.workspaceId !== wsId);
+    db.safety_test_suites = db.safety_test_suites.filter((s) => s.workspaceId !== wsId);
+    db.safety_test_results = db.safety_test_results.filter((s) => s.workspaceId !== wsId);
+    db.deployments = db.deployments.filter((d) => d.workspaceId !== wsId);
+    db.production_versions = db.production_versions.filter((pv) => pv.workspaceId !== wsId);
+    db.notifications = db.notifications.filter((n) => n.workspaceId !== wsId);
+    db.audit_logs = db.audit_logs.filter((a) => a.workspaceId !== wsId);
+
+    recordAuditLog({
+      workspaceId: wsId,
+      actorId: req.user!.id,
+      actorName: req.user!.displayName,
+      actorRole: req.workspaceMember!.role,
+      action: 'workspace.reset',
+      entityType: 'workspace',
+      entityId: wsId,
+      summary: 'Reset all operational workspace data.',
+      metadata: { scope: 'full_operational_data' },
+    });
+
+    persistDb();
+    res.json({ ok: true });
   }
 );
